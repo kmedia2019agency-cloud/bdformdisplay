@@ -4,7 +4,7 @@ Tags: breakdance, forms, submissions, dashboard
 Requires at least: 6.4
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 1.1.1
+Stable tag: 1.2.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -27,7 +27,7 @@ submissions saved by Breakdance forms (forms need the "Store Submission" action 
 
 Administrators and Editors (on activation they are given the `bdformdisplay_view_submissions`
 capability), plus anyone who already has Breakdance's own form-submission capability.
-Change the roles with the `bdfd_roles` filter before activating. Editors can see and mark
+Change the roles with the `bdfd_roles` filter; the change is applied on the next admin page load. Editors can see and mark
 submissions in the widget but can only open Breakdance's full screens if Breakdance allows them.
 
 = Security =
@@ -46,6 +46,16 @@ submissions in the widget but can only open Breakdance's full screens if Breakda
 3. Open the Dashboard.
 
 == Changelog ==
+
+= 1.2.0 =
+* Network activation and deactivation on multisite now apply to every site in the network.
+* Roles are re-applied automatically after an update, when a new network site is added, and when the `bdfd_roles` filter changes. Roles removed from the filter lose access; capabilities granted by hand are left alone.
+* Added an Update URI header so WordPress never offers a different plugin with the same folder name as an update.
+* The list of forms for the filter tabs is cached, so the Dashboard stays quick with many submissions.
+* Better sender names: prefers a "Name" field, joins "First name" and "Last name", and ignores fields like "Company name".
+* Clicking Mark as read / unread quickly can no longer leave the saved status different from what the widget shows.
+* "x mins ago" times now stay current while the Dashboard is open.
+* Screen readers now hear the unread count when it changes.
 
 = 1.1.1 =
 * Fixed: switching filters quickly could show results for an earlier filter.

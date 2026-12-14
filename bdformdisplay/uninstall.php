@@ -1,6 +1,6 @@
 <?php
 /**
- * Removes the plugin's capability from every role when the plugin is deleted.
+ * Removes the plugin's capability and its stored settings when the plugin is deleted.
  * Form submissions belong to Breakdance and are never touched.
  */
 
@@ -10,6 +10,8 @@ function bdfd_remove_caps() {
 	foreach ( wp_roles()->role_objects as $role ) {
 		$role->remove_cap( 'bdformdisplay_view_submissions' );
 	}
+	delete_option( 'bdfd_caps_synced' );
+	delete_transient( 'bdfd_forms' );
 }
 
 if ( is_multisite() ) {

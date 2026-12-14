@@ -2,20 +2,21 @@
 /**
  * Plugin Name:       BDFormDisplay
  * Description:       Shows the latest Breakdance form submissions in a WordPress Dashboard widget for administrators and editors, with Mark as read / Mark all as read. Nothing is ever sent to the person who submitted the form.
- * Version:           1.1.1
+ * Version:           1.2.0
  * Requires at least: 6.4
  * Requires PHP:      8.0
  * Author:            Kiely Media
  * License:           GPL-2.0-or-later
  * License URI:       https://www.gnu.org/licenses/gpl-2.0.html
  * Text Domain:       bdformdisplay
+ * Update URI:        https://github.com/kmedia2019agency-cloud/bdformdisplay
  */
 
 namespace KielyMedia\BDFormDisplay;
 
 defined( 'ABSPATH' ) || exit;
 
-const VERSION       = '1.1.1';
+const VERSION       = '1.2.0';
 const CAP           = 'bdformdisplay_view_submissions';
 const POST_TYPE     = 'breakdance_form_res';
 const LIMIT         = 5;
@@ -23,7 +24,10 @@ const NONCE         = 'bdfd_widget';
 const AJAX_LIST     = 'bdfd_list';
 const AJAX_STATUS   = 'bdfd_set_status';
 const AJAX_MARK_ALL = 'bdfd_mark_all';
-const STATUSES    = array( 'unread', 'read' );
+const STATUSES      = array( 'unread', 'read' );
+const OPT_SYNC      = 'bdfd_caps_synced';
+const FORMS_CACHE   = 'bdfd_forms';
+const FORMS_TTL     = 600; // Seconds. Also cleared whenever a submission is added, changed or deleted.
 
 /* -------------------------------------------------------------------------
  * Activation: grant the viewing capability to administrators and editors.
@@ -32,29 +36,96 @@ const STATUSES    = array( 'unread', 'read' );
 /**
  * Roles that may view the widget. Filterable with `bdfd_roles`.
  *
- * @return string[]
+ * @return string[] Sorted role names.
  */
 function granted_roles() {
-	$roles = apply_filters( 'bdfd_roles', array( 'administrator', 'editor' ) );
-	return array_filter( (array) $roles, 'is_string' );
+	$roles = array_values( array_unique( array_filter( (array) apply_filters( 'bdfd_roles', array( 'administrator', 'editor' ) ), 'is_string' ) ) );
+	sort( $roles );
+	return $roles;
 }
 
-function activate() {
-	foreach ( granted_roles() as $role_name ) {
+/**
+ * Give the capability to the granted roles on the current site. Roles this plugin
+ * granted before but that are no longer in the list lose it again; a capability
+ * added by hand (for example with a role editor) to any other role is left alone.
+ */
+function sync_caps() {
+	$saved    = get_option( OPT_SYNC );
+	$previous = is_array( $saved ) && isset( $saved['roles'] ) ? (array) $saved['roles'] : array();
+	$granted  = granted_roles();
+
+	foreach ( array_diff( $previous, $granted ) as $role_name ) {
+		$role = get_role( $role_name );
+		if ( $role ) {
+			$role->remove_cap( CAP );
+		}
+	}
+	foreach ( $granted as $role_name ) {
 		$role = get_role( $role_name );
 		if ( $role ) {
 			$role->add_cap( CAP );
 		}
 	}
-}
-register_activation_hook( __FILE__, __NAMESPACE__ . '\\activate' );
 
-function deactivate() {
+	update_option( OPT_SYNC, array( 'version' => VERSION, 'roles' => $granted ) );
+
+	// Let the change apply to the current user on this request, not only the next one.
+	if ( is_user_logged_in() ) {
+		wp_get_current_user()->get_role_caps();
+	}
+}
+
+/** Remove the capability from every role on the current site and forget the plugin's settings. */
+function remove_caps() {
 	foreach ( wp_roles()->role_objects as $role ) {
 		$role->remove_cap( CAP );
 	}
+	delete_option( OPT_SYNC );
+	delete_transient( FORMS_CACHE );
+}
+
+/** Run a callback on every site of the network (network-wide activation), or just this site. */
+function for_each_site( $network_wide, callable $callback ) {
+	if ( is_multisite() && $network_wide ) {
+		$site_ids = get_sites(
+			array(
+				'fields'     => 'ids',
+				'number'     => 0,
+				'network_id' => get_current_network_id(),
+			)
+		);
+		foreach ( $site_ids as $site_id ) {
+			switch_to_blog( (int) $site_id );
+			$callback();
+			restore_current_blog();
+		}
+		return;
+	}
+	$callback();
+}
+
+function activate( $network_wide = false ) {
+	for_each_site( $network_wide, __NAMESPACE__ . '\\sync_caps' );
+}
+register_activation_hook( __FILE__, __NAMESPACE__ . '\\activate' );
+
+function deactivate( $network_wide = false ) {
+	for_each_site( $network_wide, __NAMESPACE__ . '\\remove_caps' );
 }
 register_deactivation_hook( __FILE__, __NAMESPACE__ . '\\deactivate' );
+
+/**
+ * Activation hooks do not run when a plugin is updated, when a new site joins a
+ * network where the plugin is network-active, or when the `bdfd_roles` filter
+ * changes. Re-apply the roles on the first admin request after any of those.
+ */
+function maybe_sync_caps() {
+	$saved = get_option( OPT_SYNC );
+	if ( ! is_array( $saved ) || ( $saved['version'] ?? '' ) !== VERSION || ( $saved['roles'] ?? null ) !== granted_roles() ) {
+		sync_caps();
+	}
+}
+add_action( 'admin_init', __NAMESPACE__ . '\\maybe_sync_caps' );
 
 /* -------------------------------------------------------------------------
  * Helpers
@@ -120,6 +191,11 @@ function clean_text( $value, $max = 5000 ) {
  * @return array<int, array{key:string,label:string,total:int}>
  */
 function get_forms() {
+	$cached = get_transient( FORMS_CACHE );
+	if ( is_array( $cached ) ) {
+		return $cached;
+	}
+
 	global $wpdb;
 
 	$rows = $wpdb->get_results(
@@ -169,7 +245,61 @@ function get_forms() {
 	}
 	unset( $form );
 
+	set_transient( FORMS_CACHE, $forms, FORMS_TTL );
 	return $forms;
+}
+
+/** A submission was added, changed status in Breakdance, trashed or restored. */
+function forms_cache_on_transition( $new_status, $old_status, $post ) {
+	if ( $post instanceof \WP_Post && POST_TYPE === $post->post_type ) {
+		delete_transient( FORMS_CACHE );
+	}
+}
+add_action( 'transition_post_status', __NAMESPACE__ . '\\forms_cache_on_transition', 10, 3 );
+
+/** A submission was permanently deleted. */
+function forms_cache_on_delete( $post_id, $post = null ) {
+	if ( $post instanceof \WP_Post && POST_TYPE === $post->post_type ) {
+		delete_transient( FORMS_CACHE );
+	}
+}
+add_action( 'deleted_post', __NAMESPACE__ . '\\forms_cache_on_delete', 10, 2 );
+
+/**
+ * Pick the sender's name from the form's text fields.
+ *
+ * Prefers a field labelled just "Name" / "Your name" / "Full name", then joins
+ * "First name" and "Last name" / "Surname", then any other label containing
+ * "name" that is not about a company, website, file and so on.
+ *
+ * @param array<int, array{0:string,1:string}> $candidates [label, value] pairs, in form order, values not empty.
+ */
+function pick_name( array $candidates ) {
+	$not_a_person = '/\b(company|business|organi[sz]ation|firm|trading|site|website|domain|project|product|street|road|building|file|user|pet|event|team|school|venue)\b/';
+	$first        = '';
+	$last         = '';
+	$other        = '';
+
+	foreach ( $candidates as $candidate ) {
+		list( $label, $value ) = $candidate;
+		$label = strtolower( trim( $label, " \t*:" ) );
+
+		if ( preg_match( '/^(your |full |contact |the )?name$/', $label ) ) {
+			return $value;
+		}
+		if ( '' === $first && preg_match( '/\b(first|given)\s*name\b|\bforename\b/', $label ) ) {
+			$first = $value;
+		} elseif ( '' === $last && preg_match( '/\b(last|family)\s*name\b|\bsurname\b/', $label ) ) {
+			$last = $value;
+		} elseif ( '' === $other && false !== strpos( $label, 'name' ) && ! preg_match( $not_a_person, $label ) ) {
+			$other = $value;
+		}
+	}
+
+	if ( '' !== $first ) {
+		return trim( $first . ' ' . $last );
+	}
+	return '' !== $other ? $other : $last;
 }
 
 /**
@@ -183,7 +313,7 @@ function format_submission( \WP_Post $post ) {
 
 	$skip   = array( 'html', 'step', 'hidden', 'hpinput', 'password' );
 	$fields = array();
-	$name   = '';
+	$texts  = array();
 	$text1  = '';
 	$email  = '';
 	$tel    = '';
@@ -208,11 +338,11 @@ function format_submission( \WP_Post $post ) {
 			if ( '' === $value ) {
 				continue;
 			}
-			if ( 'text' === $type && '' === $name && false !== stripos( $label, 'name' ) ) {
-				$name = $value;
-			}
-			if ( 'text' === $type && '' === $text1 ) {
-				$text1 = $value;
+			if ( 'text' === $type ) {
+				$texts[] = array( $label, $value );
+				if ( '' === $text1 ) {
+					$text1 = $value;
+				}
 			}
 			if ( 'email' === $type && '' === $email && is_email( $value ) ) {
 				$email = $value;
@@ -241,6 +371,7 @@ function format_submission( \WP_Post $post ) {
 		}
 	}
 
+	$name = pick_name( $texts );
 	if ( '' === $name ) {
 		$name = '' !== $text1 ? $text1 : clean_text( get_the_title( $post ), 120 );
 	}
@@ -267,6 +398,8 @@ function format_submission( \WP_Post $post ) {
 			? sprintf( __( '%s ago', 'bdformdisplay' ), human_time_diff( $timestamp ) )
 			: wp_date( get_option( 'date_format' ), $timestamp ),
 		'date'     => wp_date( $format, $timestamp ),
+		'day'      => wp_date( get_option( 'date_format' ), $timestamp ),
+		'ts'       => $timestamp,
 		'summary'  => mb_substr( $summary, 0, 200 ),
 		'fields'   => $fields,
 		'email'    => $email,
@@ -355,6 +488,7 @@ function render_widget() {
 			</div>
 		</div>
 		<p class="bdfd-error" role="alert" hidden></p>
+		<p class="screen-reader-text bdfd-live" aria-live="polite" aria-atomic="true"></p>
 		<p class="bdfd-empty" hidden><?php esc_html_e( 'No submissions to show.', 'bdformdisplay' ); ?></p>
 		<ul class="bdfd-list" aria-busy="false"></ul>
 		<div class="bdfd-footer">
@@ -385,6 +519,7 @@ function enqueue_assets( $hook ) {
 		'ajaxUrl'  => admin_url( 'admin-ajax.php' ),
 		'adminUrl' => admin_url(),
 		'nonce'    => wp_create_nonce( NONCE ),
+		'now'      => time(),
 		'actions'  => array( 'list' => AJAX_LIST, 'status' => AJAX_STATUS, 'markAll' => AJAX_MARK_ALL ),
 		'initial'  => get_payload( 'all', false ),
 		'i18n'     => array(

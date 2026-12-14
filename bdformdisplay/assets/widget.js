@@ -27,6 +27,21 @@
 	var errorEl = root.querySelector('.bdfd-error');
 	var unreadToggle = root.querySelector('.bdfd-unread-only');
 	var markAllBtn = root.querySelector('.bdfd-mark-all');
+	var liveEl = root.querySelector('.bdfd-live');
+
+	// Difference between the server clock and this browser's clock, so "x mins ago" stays right.
+	var clockOffset = cfg.now ? cfg.now * 1000 - Date.now() : 0;
+	var rtf = null;
+	try {
+		rtf = new Intl.RelativeTimeFormat(document.documentElement.lang || undefined, { numeric: 'auto' });
+	} catch (e) {
+		rtf = null;
+	}
+
+	// Status saves run one after another per submission, so quick clicks cannot finish out of order.
+	var saveQueues = {};
+	var pendingSaves = 0;
+	var announcedUnread = cfg.initial.unread || 0;
 
 	function el(tag, className, text) {
 		var node = document.createElement(tag);
@@ -61,7 +76,40 @@
 		errorEl.hidden = !message;
 	}
 
+	/* Relative time for submissions from the last 24 hours; the date after that. */
+	function whenText(ts, day, fallback) {
+		if (!rtf || !ts) {
+			return fallback;
+		}
+		var secs = Math.max(0, Math.round((Date.now() + clockOffset) / 1000 - ts));
+		if (secs >= 86400) {
+			return day || fallback;
+		}
+		if (secs < 60) {
+			return rtf.format(0, 'second');
+		}
+		if (secs < 3600) {
+			return rtf.format(-Math.floor(secs / 60), 'minute');
+		}
+		return rtf.format(-Math.floor(secs / 3600), 'hour');
+	}
+
+	function refreshTimes() {
+		var spans = listEl.querySelectorAll('.bdfd-when[data-ts]');
+		for (var i = 0; i < spans.length; i++) {
+			var s = spans[i];
+			var text = whenText(parseInt(s.getAttribute('data-ts'), 10), s.getAttribute('data-day'), s.textContent);
+			if (s.textContent !== text) {
+				s.textContent = text;
+			}
+		}
+	}
+
 	function updateBadge() {
+		if (liveEl && state.unread !== announcedUnread) {
+			announcedUnread = state.unread;
+			liveEl.textContent = fmt(t.unreadCount, state.unread);
+		}
 		var badges = document.querySelectorAll('#bdfd_widget .bdfd-badge');
 		for (var i = 0; i < badges.length; i++) {
 			badges[i].textContent = fmt(t.unreadCount, state.unread);
@@ -136,25 +184,44 @@
 	}
 
 	function setStatus(row, status) {
-		var previous = row.status;
-		if (previous === status) {
+		if (row.status === status) {
 			return;
+		}
+		if (row.saved === undefined) {
+			row.saved = row.status; // Last status the server confirmed.
 		}
 		row.status = status;
 		state.unread = Math.max(0, state.unread + (status === 'unread' ? 1 : -1));
 		renderList();
 		updateBadge();
-		post({ action: cfg.actions.status, id: row.id, status: status })
-			.then(function (data) {
-				state.unread = data.unread;
-				updateBadge();
+
+		var id = row.id;
+		pendingSaves++;
+		saveQueues[id] = (saveQueues[id] || Promise.resolve())
+			.then(function () {
+				return post({ action: cfg.actions.status, id: id, status: status });
 			})
-			.catch(function () {
-				row.status = previous;
-				state.unread = Math.max(0, state.unread + (previous === 'unread' ? 1 : -1));
-				renderList();
-				updateBadge();
-				showError(t.saveError);
+			.then(
+				function (data) {
+					row.saved = data.status;
+					if (pendingSaves === 1) {
+						state.unread = data.unread; // Only trust the server count when nothing else is in flight.
+						updateBadge();
+					}
+				},
+				function () {
+					if (row.status !== row.saved) {
+						var delta = (row.saved === 'unread' ? 1 : 0) - (row.status === 'unread' ? 1 : 0);
+						row.status = row.saved;
+						state.unread = Math.max(0, state.unread + delta);
+						renderList();
+						updateBadge();
+					}
+					showError(t.saveError);
+				}
+			)
+			.then(function () {
+				pendingSaves--;
 			});
 	}
 
@@ -238,7 +305,12 @@
 				head.appendChild(el('span', 'bdfd-pill', row.form));
 			}
 			btn.appendChild(head);
-			btn.appendChild(el('span', 'bdfd-when', row.when));
+			var when = el('span', 'bdfd-when', whenText(row.ts, row.day, row.when));
+			if (row.ts) {
+				when.setAttribute('data-ts', String(row.ts));
+				when.setAttribute('data-day', row.day || row.when || '');
+			}
+			btn.appendChild(when);
 			btn.appendChild(el('span', 'bdfd-summary', row.summary));
 
 			// Opening a submission does NOT change its status; use Mark as read.
@@ -323,6 +395,7 @@
 				.then(function (data) {
 					state.rows.forEach(function (row) {
 						row.status = 'read';
+						row.saved = 'read';
 					});
 					state.unread = data.unread;
 					renderList();
@@ -346,4 +419,16 @@
 	renderTabs();
 	renderList();
 	updateBadge();
+
+	// Keep "x mins ago" current while the Dashboard stays open.
+	window.setInterval(function () {
+		if (!document.hidden) {
+			refreshTimes();
+		}
+	}, 30000);
+	document.addEventListener('visibilitychange', function () {
+		if (!document.hidden) {
+			refreshTimes();
+		}
+	});
 })();

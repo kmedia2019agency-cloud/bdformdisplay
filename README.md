@@ -9,4 +9,4 @@ Download the latest zip from Releases (or build it below), then Plugins > Add Ne
     zip -r bdformdisplay.zip bdformdisplay -x "*.DS_Store"
 
 ## Version
-1.1.1
+1.2.0
