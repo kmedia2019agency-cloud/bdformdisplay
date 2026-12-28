@@ -97,6 +97,8 @@
 .bdfd-meta { margin: 0; color: #50575e; font-size: 12px; }
 .bdfd-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .bdfd-view { margin-left: auto; }
+.bdfd-delete.button { color: #b32d2e; border-color: #b32d2e; }
+.bdfd-delete.button:hover { color: #fff; background: #b32d2e; border-color: #b32d2e; }
 
 .bdfd-footer {
 	display: flex;

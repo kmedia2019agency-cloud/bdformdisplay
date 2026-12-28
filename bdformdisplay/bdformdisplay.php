@@ -2,21 +2,21 @@
 /**
  * Plugin Name:       BDFormDisplay
  * Description:       Shows the latest Breakdance form submissions in a WordPress Dashboard widget for administrators and editors, with Mark as read / Mark all as read. Nothing is ever sent to the person who submitted the form.
- * Version:           1.2.0
+ * Version:           1.2.1
  * Requires at least: 6.4
  * Requires PHP:      8.0
- * Author:            Kiely Media
+ * Author:            Kmedia
  * License:           GPL-2.0-or-later
  * License URI:       https://www.gnu.org/licenses/gpl-2.0.html
  * Text Domain:       bdformdisplay
  * Update URI:        https://github.com/kmedia2019agency-cloud/bdformdisplay
  */
 
-namespace KielyMedia\BDFormDisplay;
+namespace Kmedia\BDFormDisplay;
 
 defined( 'ABSPATH' ) || exit;
 
-const VERSION       = '1.2.0';
+const VERSION       = '1.2.1';
 const CAP           = 'bdformdisplay_view_submissions';
 const POST_TYPE     = 'breakdance_form_res';
 const LIMIT         = 5;
@@ -24,6 +24,7 @@ const NONCE         = 'bdfd_widget';
 const AJAX_LIST     = 'bdfd_list';
 const AJAX_STATUS   = 'bdfd_set_status';
 const AJAX_MARK_ALL = 'bdfd_mark_all';
+const AJAX_DELETE   = 'bdfd_delete';
 const STATUSES      = array( 'unread', 'read' );
 const OPT_SYNC      = 'bdfd_caps_synced';
 const FORMS_CACHE   = 'bdfd_forms';
@@ -344,7 +345,7 @@ function format_submission( \WP_Post $post ) {
 					$text1 = $value;
 				}
 			}
-			if ( 'email' === $type && '' === $email && is_email( $value ) ) {
+			if ( 'email' === $type && '' === $email && is_email( $value ) && ! preg_match( '/[?&#%]/', $value ) ) {
 				$email = $value;
 			}
 			if ( 'tel' === $type && '' === $tel ) {
@@ -406,6 +407,7 @@ function format_submission( \WP_Post $post ) {
 		'tel'      => $tel,
 		'telHref'  => preg_replace( '/[^0-9+]/', '', $tel ),
 		'files'    => is_array( $uploads ) ? count( $uploads ) : 0,
+		'canDelete' => can_manage(),
 		'viewUrl'  => can_manage() ? (string) get_edit_post_link( $post->ID, 'raw' ) : '',
 	);
 }
@@ -520,7 +522,7 @@ function enqueue_assets( $hook ) {
 		'adminUrl' => admin_url(),
 		'nonce'    => wp_create_nonce( NONCE ),
 		'now'      => time(),
-		'actions'  => array( 'list' => AJAX_LIST, 'status' => AJAX_STATUS, 'markAll' => AJAX_MARK_ALL ),
+		'actions'  => array( 'list' => AJAX_LIST, 'status' => AJAX_STATUS, 'markAll' => AJAX_MARK_ALL, 'delete' => AJAX_DELETE ),
 		'initial'  => get_payload( 'all', false ),
 		'i18n'     => array(
 			'allForms'     => __( 'All forms', 'bdformdisplay' ),
@@ -539,6 +541,10 @@ function enqueue_assets( $hook ) {
 			'sentFrom'     => __( 'Sent from the %1$s page · %2$s', 'bdformdisplay' ),
 			/* translators: %d: number of uploaded files */
 			'files'        => __( '%d uploaded file(s) – open the full submission to see them.', 'bdformdisplay' ),
+			'delete'       => __( 'Delete', 'bdformdisplay' ),
+			/* translators: %s: name of the person who sent the form */
+			'deleteConfirm' => __( 'Move the submission from %s to the Trash? You can restore it from the Trash in Breakdance.', 'bdformdisplay' ),
+			'deleteError'  => __( 'Could not delete this submission. Please refresh the page.', 'bdformdisplay' ),
 			'loadError'    => __( 'Could not load submissions. Please refresh the page.', 'bdformdisplay' ),
 			'saveError'    => __( 'Could not update this submission. Please refresh the page.', 'bdformdisplay' ),
 		),
@@ -669,6 +675,34 @@ function ajax_mark_all() {
 	wp_send_json_success( array( 'marked' => $marked, 'unread' => count_unread() ) );
 }
 add_action( 'wp_ajax_' . AJAX_MARK_ALL, __NAMESPACE__ . '\\ajax_mark_all' );
+
+/**
+ * Move a submission to the Trash. Only for users who can manage Breakdance's own
+ * Form Submissions screens (administrators by default); editors can view but not delete.
+ * The submission is trashed, not erased, so it can be restored from the Trash,
+ * unless the site has set EMPTY_TRASH_DAYS to 0, in which case WordPress deletes it for good.
+ */
+function ajax_delete() {
+	guard_request();
+	if ( ! can_manage() ) {
+		wp_send_json_error( array( 'message' => 'forbidden' ), 403 );
+	}
+	$id = isset( $_POST['id'] ) ? absint( $_POST['id'] ) : 0;
+	if ( ! $id ) {
+		wp_send_json_error( array( 'message' => 'bad_request' ), 400 );
+	}
+	$post = get_post( $id );
+	if ( ! $post || POST_TYPE !== $post->post_type || ! in_array( $post->post_status, STATUSES, true ) ) {
+		wp_send_json_error( array( 'message' => 'not_found' ), 404 );
+	}
+	if ( ! wp_trash_post( $id ) ) {
+		wp_send_json_error( array( 'message' => 'delete_failed' ), 500 );
+	}
+	delete_transient( FORMS_CACHE );
+	flush_counts();
+	wp_send_json_success( array( 'id' => $id, 'unread' => count_unread() ) );
+}
+add_action( 'wp_ajax_' . AJAX_DELETE, __NAMESPACE__ . '\\ajax_delete' );
 
 function flush_counts() {
 	if ( function_exists( '_count_posts_cache_key' ) ) {

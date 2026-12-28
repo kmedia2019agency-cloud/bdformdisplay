@@ -1,10 +1,10 @@
 === BDFormDisplay ===
-Contributors: kielymedia
+Contributors: kmedia
 Tags: breakdance, forms, submissions, dashboard
 Requires at least: 6.4
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 1.2.0
+Stable tag: 1.2.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -35,9 +35,9 @@ submissions in the widget but can only open Breakdance's full screens if Breakda
 * Runs only inside wp-admin; no front-end output and no public endpoints.
 * Every request is checked for a logged-in user with the capability and a valid WordPress nonce.
 * Submitted values are output as plain text only; email and phone links are validated.
-* The only change it ever makes is switching a submission between read and unread. That change
-  is written directly, so no other plugin hooks (emails, notifications) run because of it.
-* Deactivating removes the capability; deleting the plugin removes it too. Submissions are never deleted.
+* Read/unread changes are written directly, so no other plugin hooks (emails, notifications) run because of them.
+* Deleting a submission is only offered to users who can manage Breakdance's own Form Submissions screens (administrators by default). It moves the submission to the Trash, from where it can be restored.
+* Deactivating removes the capability; deleting the plugin removes it too. Submissions are never deleted when the plugin is deactivated or removed.
 
 == Installation ==
 
@@ -46,6 +46,11 @@ submissions in the widget but can only open Breakdance's full screens if Breakda
 3. Open the Dashboard.
 
 == Changelog ==
+
+= 1.2.1 =
+* New: Delete button on each submission (administrators only). It moves the submission to the Trash, after a confirmation.
+* Reply by email links no longer accept addresses carrying extra mailto fields.
+* Author credit corrected to Kmedia.
 
 = 1.2.0 =
 * Network activation and deactivation on multisite now apply to every site in the network.

@@ -68,7 +68,7 @@
 	}
 
 	function isSafeEmail(email) {
-		return typeof email === 'string' && /^[^\s@<>"'()]+@[^\s@<>"'()]+\.[^\s@<>"'()]+$/.test(email);
+		return typeof email === 'string' && /^[^\s@<>"'()?&#%]+@[^\s@<>"'()?&#%]+\.[^\s@<>"'()?&#%]+$/.test(email);
 	}
 
 	function showError(message) {
@@ -225,6 +225,22 @@
 			});
 	}
 
+	function deleteRow(row, button) {
+		button.disabled = true;
+		showError('');
+		post({ action: cfg.actions['delete'], id: row.id })
+			.then(function (data) {
+				state.openId = null;
+				state.unread = data.unread;
+				updateBadge();
+				load(); // Reload so the list fills back up to the latest five.
+			})
+			.catch(function () {
+				button.disabled = false;
+				showError(t.deleteError);
+			});
+	}
+
 	function renderDetails(row, detailsId) {
 		var wrap = el('div', 'bdfd-details');
 		wrap.id = detailsId;
@@ -262,6 +278,17 @@
 			setStatus(row, row.status === 'unread' ? 'read' : 'unread');
 		});
 		actions.appendChild(toggle);
+
+		if (row.canDelete) {
+			var del = el('button', 'button bdfd-delete', t.delete);
+			del.type = 'button';
+			del.addEventListener('click', function () {
+				if (window.confirm(fmt(t.deleteConfirm, row.name))) {
+					deleteRow(row, del);
+				}
+			});
+			actions.appendChild(del);
+		}
 
 		if (isSafeAdminUrl(row.viewUrl)) {
 			var view = el('a', 'bdfd-view', t.openFull);
