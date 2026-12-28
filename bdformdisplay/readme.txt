@@ -1,5 +1,5 @@
 === BDFormDisplay ===
-Contributors: kmedia
+Contributors: kielymedia
 Tags: breakdance, forms, submissions, dashboard
 Requires at least: 6.4
 Tested up to: 7.1
@@ -50,7 +50,6 @@ submissions in the widget but can only open Breakdance's full screens if Breakda
 = 1.2.1 =
 * New: Delete button on each submission (administrators only). It moves the submission to the Trash, after a confirmation.
 * Reply by email links no longer accept addresses carrying extra mailto fields.
-* Author credit corrected to Kmedia.
 
 = 1.2.0 =
 * Network activation and deactivation on multisite now apply to every site in the network.
